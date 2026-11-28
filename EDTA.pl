@@ -96,6 +96,10 @@ perl EDTA.pl [options]
 	--annosine	[path]	The directory containing AnnoSINE_v2 (default: read from ENV)
 	--tirlearner	[path]	The directory containing TIR-Learner (default: read from ENV)
 	--ltrretriever	[path]	The directory containing LTR_retriever (default: read from ENV)
+	--blast_engine [blast|blastn-rs]	Program for nucleotide BLAST searches. blastn-rs runs
+				blastn-rs and makeblastdb-rs (found on PATH) wherever EDTA and
+				LTR_retriever run blastn and makeblastdb; protein searches stay
+				on BLAST+. Default: blast
 	--check_dependencies Check if dependencies are fullfiled and quit
 	--threads|-t [int]	Number of theads to run this script (default: 4)
 	--debug	 [0|1]	Retain intermediate files (default: 0)
@@ -173,6 +177,7 @@ my $repeatmodeler = "";
 my $repeatmasker = "";
 my $TEsorter = "";
 my $blastplus = "";
+my $blast_engine = "blast";
 my $mdust = "";
 my $trf = "";
 my $annosine = "";
@@ -206,6 +211,7 @@ if ( !GetOptions( 'genome=s'            => \$genome,
 		  'repeatmasker=s'       => \$repeatmasker,
 		  'tesorter=s'           => \$TEsorter,
 		  'blast=s'              => \$blastplus,
+		  'blast_engine=s'       => \$blast_engine,
 		  'annosine=s'		 => \$annosine,
 		  'tirlearner=s'	 => \$TIR_Learner,
 		  'ltrretriever=s'	 => \$LTR_retriever,
@@ -344,6 +350,30 @@ $blastplus="$blastplus/" if $blastplus ne '' and $blastplus !~ /\/$/;
 die "Error: makeblastdb is not found in the BLAST+ path $blastplus!\n" unless -X "${blastplus}makeblastdb";
 die "Error: blastn is not found in the BLAST+ path $blastplus!\n" unless -X "${blastplus}blastn";
 die "Error: blastx is not found in the BLAST+ path $blastplus!\n" unless -X "${blastplus}blastx";
+# blastn-rs: a directory of wrappers stands in for the BLAST+ directory, so every
+# script that takes $blastplus runs blastn-rs for blastn and nucleotide makeblastdb
+# and BLAST+ for everything else.
+die "Error: --blast_engine must be blast or blastn-rs\n" unless $blast_engine =~ /^(blast|blastn-rs)$/;
+if ($blast_engine eq 'blastn-rs'){
+	chomp (my $rs_blastn = `command -v blastn-rs 2>/dev/null`);
+	chomp (my $rs_makeblastdb = `command -v makeblastdb-rs 2>/dev/null`);
+	die "Error: blastn-rs or makeblastdb-rs is not found on PATH!\n" unless -X $rs_blastn and -X $rs_makeblastdb;
+	my $shim = abs_path('.') . "/EDTA.blastn-rs";
+	mkdir $shim unless -d $shim;
+	open my $fh, '>', "$shim/blastn" or die "Error: cannot write $shim/blastn: $!\n";
+	print $fh "#!/bin/sh\nexec \"$rs_blastn\" \"\$@\"\n";
+	close $fh;
+	open $fh, '>', "$shim/makeblastdb" or die "Error: cannot write $shim/makeblastdb: $!\n";
+	print $fh "#!/bin/sh\n# protein databases stay on BLAST+\nprev=\nfor a in \"\$@\"; do\n\tif [ \"\$prev\" = -dbtype ] && [ \"\$a\" = prot ]; then exec \"${blastplus}makeblastdb\" \"\$@\"; fi\n\tprev=\$a\ndone\nexec \"$rs_makeblastdb\" \"\$@\"\n";
+	close $fh;
+	chmod 0755, "$shim/blastn", "$shim/makeblastdb";
+	foreach my $tool (qw(blastx blastp tblastn tblastx psiblast rpsblast deltablast blastdbcmd blastdb_aliastool dustmasker windowmasker segmasker convert2blastmask)){
+		unlink "$shim/$tool";
+		symlink "${blastplus}$tool", "$shim/$tool" if -e "${blastplus}$tool";
+	}
+	$blastplus = "$shim/";
+	print "Nucleotide BLAST searches will use blastn-rs ($rs_blastn).\n";
+}
 # TEsorter
 chomp ($TEsorter=`command -v TEsorter 2>/dev/null`) if $TEsorter eq '';
 $TEsorter =~ s/\s+$//;
